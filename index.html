@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#123b5d">
+<meta name="description" content="Pemindai Job Order untuk mengambil Nama Item, No. JO, dan No. IO.">
+<link rel="manifest" href="manifest.webmanifest">
+<title>QC Job Order Scanner</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#17212b;background:#f3f6f9}
+*{box-sizing:border-box}body{margin:0}header{background:#123b5d;color:#fff;padding:22px 18px 20px}
+header h1{font-size:21px;margin:0 0 5px}header p{margin:0;color:#d6e6f2;font-size:13px}
+main{max-width:650px;margin:auto;padding:16px}
+.panel{background:#fff;border:1px solid #e0e7ed;border-radius:15px;padding:16px;margin-bottom:14px;box-shadow:0 2px 8px #132b3c0a}
+h2{font-size:16px;margin:0 0 12px}.hint{font-size:12px;color:#607080;line-height:1.5}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+button,.filebtn{border:0;border-radius:10px;padding:13px 12px;font-weight:650;font-size:14px;cursor:pointer;text-align:center}
+.primary{background:#145b89;color:#fff}.secondary{background:#e8f0f6;color:#17415f}.copy{background:#e7f3ec;color:#17633a;padding:9px 11px;font-size:12px}
+input[type=file]{display:none}.field{margin:13px 0}.field label{display:block;font-size:12px;font-weight:700;color:#536373;margin-bottom:6px}
+.field input,.field textarea{width:100%;border:1px solid #cbd6df;border-radius:9px;padding:12px;font:inherit;font-size:14px;background:#fff;color:#17212b}
+.field input{min-height:45px}.field textarea{min-height:68px;resize:vertical}
+.resulthead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.status{font-size:12px;color:#536373;margin-top:10px;min-height:18px}
+.progress{height:7px;background:#e8edf1;border-radius:20px;overflow:hidden;margin-top:8px;display:none}.bar{height:100%;width:0;background:#19835a;transition:width .2s}
+#preview{width:100%;max-height:300px;object-fit:contain;border-radius:10px;margin-top:12px;display:none;background:#f1f3f5}
+.raw{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f7f9;border-radius:9px;padding:10px;font-size:12px;max-height:180px;overflow:auto}
+footer{text-align:center;color:#71808c;font-size:11px;padding:8px 18px 24px}
+button:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:380px){.actions{grid-template-columns:1fr}}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+</head>
+<body>
+<header><h1>QC Job Order Scanner</h1><p>Ambil Nama Item, Nomor JO, dan Nomor IO dari foto dokumen.</p></header>
+<main>
+<section class="panel">
+<h2>1. Ambil foto dokumen</h2>
+<div class="actions">
+<label class="filebtn primary" for="camera">📷 Foto Dokumen</label>
+<label class="filebtn secondary" for="gallery">🖼️ Pilih dari Galeri</label>
+<input id="camera" type="file" accept="image/*" capture="environment">
+<input id="gallery" type="file" accept="image/*">
+</div>
+<img id="preview" alt="Pratinjau foto dokumen">
+<p class="hint">Usahakan dokumen memenuhi frame, tidak miring, terang, dan tulisan terlihat tajam. Foto dapat dipotong terlebih dahulu melalui Galeri bila diperlukan.</p>
+<button id="scanBtn" class="primary" style="width:100%;margin-top:8px" disabled>Mulai Baca Teks (OCR)</button>
+<div id="status" class="status">Pilih foto untuk memulai.</div>
+<div id="progress" class="progress"><div id="bar" class="bar"></div></div>
+</section>
+
+<section class="panel">
+<div class="resulthead"><h2>2. Hasil pembacaan</h2><button id="copyAll" class="copy">Copy Semua</button></div>
+<p class="hint">Periksa dan koreksi hasil OCR sebelum menyalin.</p>
+<div class="field"><label for="item">NAMA ITEM</label><textarea id="item" placeholder="Nama item akan muncul di sini"></textarea><button class="copy" data-copy="item">Copy Nama Item</button></div>
+<div class="field"><label for="jo">NO. JO</label><input id="jo" placeholder="Contoh: JO-01284/10/2026"><button class="copy" data-copy="jo">Copy No. JO</button></div>
+<div class="field"><label for="io">NO. IO</label><input id="io" placeholder="Contoh: IO-00388/05/26"><button class="copy" data-copy="io">Copy No. IO</button></div>
+</section>
+
+<section class="panel">
+<div class="resulthead"><h2>3. Riwayat scan</h2><button id="clearHistory" class="copy">Hapus Riwayat</button></div>
+<div id="history" class="hint">Belum ada riwayat.</div>
+</section>
+
+<details class="panel">
+<summary style="font-weight:700;cursor:pointer">Teks OCR lengkap (opsional)</summary>
+<p class="hint">Gunakan bagian ini untuk mengecek jika ada nomor yang tidak terbaca otomatis.</p>
+<div id="raw" class="raw">Belum ada hasil OCR.</div>
+</details>
+</main>
+<footer>QC Job Order Scanner V1.0 · Data riwayat disimpan di browser perangkat ini.</footer>
+<script>
+const $=id=>document.getElementById(id);
+let selectedFile=null, worker=null, currentText="";
+function setStatus(s){$("status").textContent=s}
+function setProgress(n){$("progress").style.display="block";$("bar").style.width=n+"%"}
+function clean(s){return (s||"").replace(/\s+/g," ").trim()}
+function extract(text){
+  const lines=text.split(/\n/).map(clean).filter(Boolean);
+  const all=lines.join(" ");
+  const joMatches=all.match(/\bJO\s*[-–—]?\s*\d{3,}\s*\/\s*\d{1,2}\s*\/\s*\d{2,4}\b/ig)||[];
+  const ioMatches=all.match(/\bIO\s*[-–—]?\s*\d{3,}\s*\/\s*\d{1,2}\s*\/\s*\d{2,4}\b/ig)||[];
+  const normalize=s=>s.replace(/\s+/g,"").replace(/[–—]/g,"-");
+  let item="";
+  for(let i=0;i<lines.length;i++){
+    if(/nama\s*(produk|item)/i.test(lines[i])){
+      item=lines[i].replace(/^.*?nama\s*(produk|item)\s*[:\-]?\s*/i,"").trim();
+      if(!item && lines[i+1]) item=lines[i+1];
+      break;
+    }
+  }
+  if(!item){
+    const idx=lines.findIndex(x=>/spesifikasi|quantity\s*po|status\s*produk/i.test(x));
+    if(idx>0) item=lines[idx-1].replace(/^.*?(UB|BOX|BOTOL|TABLET|CAPSULE)/i,"$1");
+  }
+  return {item:clean(item),jo:joMatches.length?normalize(joMatches[0]):"",io:ioMatches.length?normalize(ioMatches[0]):""};
+}
+async function choose(file){
+  if(!file)return; selectedFile=file;
+  $("preview").src=URL.createObjectURL(file);$("preview").style.display="block";
+  $("scanBtn").disabled=false;setStatus("Foto siap diproses. Tekan Mulai Baca Teks (OCR).");
+}
+$("camera").addEventListener("change",e=>choose(e.target.files[0]));
+$("gallery").addEventListener("change",e=>choose(e.target.files[0]));
+$("scanBtn").addEventListener("click",async()=>{
+  if(!selectedFile)return;
+  if(!window.Tesseract){setStatus("Pustaka OCR belum termuat. Periksa internet lalu muat ulang halaman.");return}
+  $("scanBtn").disabled=true;setStatus("Menyiapkan pembaca teks...");setProgress(3);
+  try{
+    if(!worker) worker=await Tesseract.createWorker("eng",1,{logger:m=>{
+      if(m.status==="recognizing text"){setProgress(Math.round(m.progress*100));setStatus("Membaca teks: "+Math.round(m.progress*100)+"%");}
+      else if(m.status) setStatus("Proses: "+m.status);
+    }});
+    const result=await worker.recognize(selectedFile);
+    currentText=result.data.text||"";$("raw").textContent=currentText||"Tidak ada teks yang terbaca.";
+    const r=extract(currentText);
+    $("item").value=r.item;$("jo").value=r.jo;$("io").value=r.io;
+    setProgress(100);
+    setStatus("Selesai. Periksa kembali terutama huruf dan angka pada kode.");
+    saveHistory();
+  }catch(err){setStatus("Gagal membaca foto. Coba foto lebih terang dan tidak miring.");}
+  finally{$("scanBtn").disabled=false;}
+});
+function currentRecord(){return {item:$("item").value.trim(),jo:$("jo").value.trim(),io:$("io").value.trim(),time:new Date().toLocaleString("id-ID")}}
+function copyText(s){if(!s){setStatus("Belum ada teks untuk disalin.");return}
+  if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s).then(()=>setStatus("Teks berhasil disalin.")).catch(()=>fallbackCopy(s))}
+  else fallbackCopy(s);
+}
+function fallbackCopy(s){const t=document.createElement("textarea");t.value=s;document.body.appendChild(t);t.select();try{document.execCommand("copy");setStatus("Teks disalin.")}catch(e){setStatus("Tidak bisa menyalin otomatis; tekan lama teks lalu salin.")}t.remove()}
+document.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click",()=>copyText($(b.dataset.copy).value.trim())));
+$("copyAll").addEventListener("click",()=>{const r=currentRecord();copyText("NAMA ITEM : "+r.item+"\nNO. JO : "+r.jo+"\nNO. IO : "+r.io)});
+function saveHistory(){
+ const r=currentRecord();if(!r.item&&!r.jo&&!r.io)return;
+ let h=JSON.parse(localStorage.getItem("qcjo_history")||"[]");h.unshift(r);h=h.slice(0,20);localStorage.setItem("qcjo_history",JSON.stringify(h));renderHistory();
+}
+function renderHistory(){
+ const h=JSON.parse(localStorage.getItem("qcjo_history")||"[]");
+ $("history").innerHTML="";
+ if(!h.length){$("history").textContent="Belum ada riwayat.";return}
+ h.forEach((r,i)=>{const d=document.createElement("div");d.style.cssText="padding:10px 0;border-bottom:1px solid #e5ebef";
+ const strong=document.createElement("strong");strong.textContent=r.item||"(Nama item kosong)";
+ const small=document.createElement("div");small.className="hint";small.textContent=(r.jo||"No. JO kosong")+" · "+(r.io||"No. IO kosong")+" · "+r.time;
+ const b=document.createElement("button");b.className="copy";b.textContent="Muat hasil";b.style.marginTop="7px";b.onclick=()=>{$("item").value=r.item;$("jo").value=r.jo;$("io").value=r.io;window.scrollTo({top:0,behavior:"smooth"})};
+ d.append(strong,small,b);$("history").appendChild(d);
+ });
+}
+$("clearHistory").addEventListener("click",()=>{if(confirm("Hapus semua riwayat di perangkat ini?")){localStorage.removeItem("qcjo_history");renderHistory()}});
+if("serviceWorker" in navigator && location.protocol.startsWith("http"))window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
+renderHistory();
+</script>
+</body></html>
